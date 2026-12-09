@@ -55,5 +55,11 @@ check('segment sends its objects', /payload\.objects = objects/.test(html))
 check('svg results are inserted as vectors', /if \(result\.svg\) \{\s*toPlugin\(\{\s*type: 'insertSvg'/.test(html))
 check('op buttons are wired', /querySelectorAll\('#opSeg button'\)/.test(html))
 
+// Lucide icons on those buttons (ISC licensed, 24x24 stroke paths).
+for (const icon of ['edit', 'cut', 'upscale', 'layers']) {
+  check(`lucide icon "${icon}" is defined`, new RegExp(`${icon}: '<svg viewBox="0 0 24 24"`).test(html))
+}
+check('op buttons inject their icon', /OP_ICONS\[button\.dataset\.op\]/.test(html))
+
 console.log(failures ? `\n${failures} check(s) failed` : '\npanel checks passed')
 process.exit(failures ? 1 : 0)
