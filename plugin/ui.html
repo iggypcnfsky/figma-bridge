@@ -223,7 +223,12 @@
         <button data-op="segment">Cut out</button>
         <button data-op="upsample">Upsample</button>
         <button data-op="svg">SVG layers</button>
+        <button data-op="trace">Trace</button>
       </div>
+
+      <label id="traceRow" class="hidden">Max tokens
+        <input id="maxTokens" type="number" min="1000" max="20000" step="500" value="2500" />
+      </label>
 
       <label id="modelRow">Model
         <select id="model"></select>
@@ -386,9 +391,10 @@
         cut: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></svg>',
         upscale: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>',
         layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>',
+        pen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19 7-7 3 3-7 7-3-3z"/><path d="m18 13-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="m2 2 7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>',
       }
 
-      const OP_ICONS = { edit: 'edit', segment: 'cut', upsample: 'upscale', svg: 'layers' }
+      const OP_ICONS = { edit: 'edit', segment: 'cut', upsample: 'upscale', svg: 'layers', trace: 'pen' }
 
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
       const setStatus = (text, kind, tooltip) => {
@@ -598,6 +604,7 @@
         segment: { label: 'Cut out', icon: 'image' },
         upsample: { label: 'Upsample', icon: 'image' },
         svg: { label: 'Make SVG layers', icon: 'vector' },
+        trace: { label: 'Trace image', icon: 'vector' },
       }
 
       function currentOp() {
@@ -630,7 +637,15 @@
       /** Swap the schema for the endpoint the chosen operation uses (upsample / segment / svg). */
       async function loadOpSchema() {
         const endpoint = currentEndpoint()
-        if (!endpoint) return
+        if (!endpoint) {
+          // trace goes to a Hugging Face Space, not a fal model: no schema, no size controls
+          state.schema = {}
+          fillEnum('reasoning', 'reasoning_effort')
+          fillEnum('quality', 'quality')
+          applyModelShape()
+          updateCost()
+          return
+        }
         try {
           const data = await api('/image/schema?model=' + encodeURIComponent(endpoint))
           state.schema = data.fields || {}
@@ -1270,6 +1285,10 @@
           $('cost').textContent = 'SVG layers · billed per produced layer — the charge appears after the run'
           return
         }
+        if (op === 'trace') {
+          $('cost').textContent = 'Trace · one ZeroGPU take from your daily Hugging Face quota'
+          return
+        }
 
         const endpoint = currentEndpoint()
         const entry = state.models[endpoint]
@@ -1492,13 +1511,16 @@
         $('maskList').classList.toggle('hidden', vector || !pureEdit)
         if (vector || !pureEdit) $('maskEditor').classList.add('hidden')
         $('objectsRow').classList.toggle('hidden', !(isEdit && op === 'segment'))
+        $('traceRow').classList.toggle('hidden', !(isEdit && op === 'trace'))
         $('modelRow').classList.toggle('hidden', extraOp)
-        $('prompt').disabled = (isEdit && op === 'upsample') || (vector && $('traceRef').checked)
+        $('prompt').disabled = (isEdit && (op === 'upsample' || op === 'trace')) || (vector && $('traceRef').checked)
 
         const icon = op === 'svg' ? ICONS.vector : op === 'segment' || op === 'edit' ? ICONS.image : ICONS.spark
         const label = (OPS[op] || OPS.edit).label
         $('go').innerHTML = icon + '<span>' + (mode === 'gen' ? (vector ? 'Generate vector' : 'Generate') : label) + '</span>'
-        $('prompt').placeholder = op === 'upsample'
+        $('prompt').placeholder = op === 'trace'
+          ? 'trace has no prompt — Unlimited-SVG redraws the reference as SVG layers'
+          : op === 'upsample'
           ? 'upsample has no prompt — it just enlarges the reference'
           : op === 'segment'
             ? 'Optional — describe what to cut out, or list objects below'
@@ -1962,10 +1984,10 @@
         const op = currentOp()
         const prompt = $('prompt').value.trim()
         // upsample has no prompt; every other operation needs one (segment: prompt or objects)
-        if (op !== 'upsample' && !prompt && !(op === 'segment' && $('objects').value.trim())) {
+        if (op !== 'upsample' && op !== 'trace' && !prompt && !(op === 'segment' && $('objects').value.trim())) {
           return log('prompt is empty')
         }
-        if ((op === 'edit' || op === 'segment' || op === 'upsample') && state.refs.length === 0) {
+        if ((op === 'edit' || op === 'segment' || op === 'upsample' || op === 'trace') && state.refs.length === 0) {
           toPlugin({ type: 'exportSelection' })
           log(op + ' needs a reference — select a frame, or use "Add image…"')
           return
@@ -2022,7 +2044,7 @@
             model: endpoint,
             confirmCost: true,
           }
-          if (op !== 'upsample') payload.prompt = expanded
+          if (op !== 'upsample' && op !== 'trace') payload.prompt = expanded
           if (pixelOp) {
             payload.reasoning = $('reasoning').value || undefined
             payload.quality = $('quality').value || undefined
@@ -2032,6 +2054,10 @@
           if (op === 'segment') {
             const objects = $('objects').value.split(',').map((value) => value.trim()).filter(Boolean)
             if (objects.length) payload.objects = objects
+          }
+          if (op === 'trace') {
+            payload.maxTokens = Number($('maxTokens').value) || 2500
+            payload.space = state.imageDefaults.traceSpace || undefined
           }
           if (Object.keys(shaped).length) payload.set = shaped
           if (state.mode === 'edit') {

@@ -314,7 +314,7 @@ function dispatch() {
 }
 
 /** Every endpoint the panel can drive; each maps to an img-forge command of the same name. */
-const IMAGE_MODES = ['gen', 'edit', 'upsample', 'segment', 'svg']
+const IMAGE_MODES = ['gen', 'edit', 'upsample', 'segment', 'svg', 'trace']
 
 /** Builds CLI arguments for one image job. */
 function imageArgs(body, refPaths) {
@@ -335,6 +335,11 @@ function imageArgs(body, refPaths) {
   if (mode === 'segment') {
     if (body.objects) args.push('--objects', Array.isArray(body.objects) ? body.objects.join(',') : String(body.objects))
     if (body.placement) args.push('--placement', String(body.placement))
+  }
+  if (mode === 'trace') {
+    if (body.space) args.push('--space', String(body.space))
+    if (body.maxTokens) args.push('--max-tokens', String(body.maxTokens))
+    if (body.temperature !== undefined) args.push('--temperature', String(body.temperature))
   }
   if (body.resolution) args.push('--resolution', String(body.resolution))
   if (body.format) args.push('--format', String(body.format))
@@ -439,7 +444,8 @@ function startImageJob(job) {
     .then((payload) => {
       if (payload.dryRun) {
         job.status = 'done'
-        job.result = { dryRun: true, payload: payload.payload ?? null, model: payload.model, cost: payload.cost ?? null }
+        // gen/edit return {payload: {...}}; trace's dry run returns the report itself
+        job.result = { dryRun: true, payload: payload.payload ?? payload, model: payload.model, cost: payload.cost ?? null }
         return
       }
       const listed = Array.isArray(payload.files) ? payload.files : []
@@ -522,7 +528,7 @@ function enqueueImageJob(body) {
   const refs = Array.isArray(body.refs) ? body.refs : []
   const objects = Array.isArray(body.objects) ? body.objects.filter(Boolean) : []
   if ((mode === 'gen' || mode === 'edit' || mode === 'svg') && !prompt) throw new Error('prompt is required')
-  if ((mode === 'edit' || mode === 'upsample' || mode === 'segment') && refs.length === 0) {
+  if ((mode === 'edit' || mode === 'upsample' || mode === 'segment' || mode === 'trace') && refs.length === 0) {
     throw new Error(`${mode} needs at least one reference image`)
   }
   if (mode === 'segment' && !prompt && objects.length === 0 && !body.mask) {

@@ -114,6 +114,9 @@ Image generation (optional; needs a `FAL_KEY` and the sibling CLI,
   "reference image N (filename)" — the model needs words, the API only keeps order).
   Colours are a message to the model, never part of the mask: fal reads only white (change) and
   black (keep).
+- `mode: "trace"` drives `img trace` — baidu/Unlimited-SVG on a Hugging Face Space (needs
+  `IMG_TRACE_SPACE` or `space` in the job). It takes references and a `maxTokens` budget, no prompt,
+  and returns the SVG in `result.svg`. A free HF account has 5 min of ZeroGPU per day.
 - the panel derives `size` from the selected frame; models accept at most 3:1, so a wider (or
   taller) selection is clamped to the nearest legal edge and the job log says so — `img-forge` itself
   refuses such a size up front, which is why a direct CLI call with 8:1 fails before any charge

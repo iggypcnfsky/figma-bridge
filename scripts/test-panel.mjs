@@ -47,7 +47,7 @@ check('background reaches the job payload', /payload\.background = state\.schema
 check('pixel size is skipped for ratio models', /if \(!aspectBased\) payload\.size =/.test(html))
 
 // The Edit tab offers the other Nano Banana endpoints.
-for (const op of ['edit', 'segment', 'upsample', 'svg']) {
+for (const op of ['edit', 'segment', 'upsample', 'svg', 'trace']) {
   check(`op button ${op} exists`, new RegExp(`data-op="${op}"`).test(html))
 }
 check('the op segment reaches the payload', /mode: op,/.test(html) && /const op = currentOp\(\)/.test(html))
@@ -60,6 +60,9 @@ for (const icon of ['edit', 'cut', 'upscale', 'layers']) {
   check(`lucide icon "${icon}" is defined`, new RegExp(`${icon}: '<svg viewBox="0 0 24 24"`).test(html))
 }
 check('op buttons inject their icon', /OP_ICONS\[button\.dataset\.op\]/.test(html))
+check('the trace row exists', /id="traceRow"/.test(html) && /id="maxTokens"/.test(html))
+check('trace sends maxTokens', /payload\.maxTokens = Number\(\$\('maxTokens'\)\.value\)/.test(html))
+check('trace skips the prompt', /op !== 'upsample' && op !== 'trace'/.test(html))
 
 console.log(failures ? `\n${failures} check(s) failed` : '\npanel checks passed')
 process.exit(failures ? 1 : 0)

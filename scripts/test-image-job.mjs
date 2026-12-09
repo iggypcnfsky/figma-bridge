@@ -125,6 +125,31 @@ try {
   const wideDir = join(repo, 'out', 'jobs', wide.id)
   if (existsSync(wideDir)) rmSync(wideDir, { recursive: true, force: true })
 
+  // trace goes to a Hugging Face Space; a dry run must not upload or ask for GPU quota
+  const trace = await (await fetch(`${BASE}/image/jobs`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      mode: 'trace',
+      space: 'mock/mock',
+      maxTokens: 2500,
+      refs: [{ filename: 'in.png', base64: png(8, 8, [10, 20, 30]).toString('base64') }],
+      dryRun: true,
+      confirmCost: true,
+    }),
+  })).json()
+  let traceJob = trace
+  const traceDeadline = Date.now() + 20000
+  while (traceJob.status !== 'done' && traceJob.status !== 'failed' && Date.now() < traceDeadline) {
+    await sleep(300)
+    traceJob = await (await fetch(`${BASE}/image/jobs/${trace.id}`)).json()
+  }
+  const tracePayload = (traceJob.result || {}).payload || {}
+  check('trace job runs without a prompt', traceJob.status === 'done', traceJob.error)
+  check('trace keeps its space and token budget', tracePayload.space === 'mock/mock' && tracePayload.maxTokens === 2500, tracePayload)
+  const traceDir = join(repo, 'out', 'jobs', trace.id)
+  if (existsSync(traceDir)) rmSync(traceDir, { recursive: true, force: true })
+
   // a mask that does not match the first reference must be rejected before fal sees it
   const mismatch = await fetch(`${BASE}/image/jobs`, {
     method: 'POST',
