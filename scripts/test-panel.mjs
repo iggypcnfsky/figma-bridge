@@ -1,0 +1,50 @@
+#!/usr/bin/env node
+/**
+ * Static checks for plugin/ui.html — the panel has no test harness and no build step, so a typo in
+ * an element id only shows up when Figma runs it. These are the mistakes that actually happened.
+ *
+ *   node scripts/test-panel.mjs
+ */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const html = readFileSync(join(HERE, '..', 'plugin', 'ui.html'), 'utf8')
+
+let failures = 0
+const check = (label, ok, detail) => {
+  if (ok) console.log('ok   ' + label)
+  else {
+    failures += 1
+    console.log('FAIL ' + label + (detail === undefined ? '' : ' — ' + JSON.stringify(detail)))
+  }
+}
+
+const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]))
+const used = new Set([...html.matchAll(/\$\(\x27([^\x27]+)\x27\)/g)].map((m) => m[1]))
+const missing = [...used].filter((id) => !ids.has(id))
+check('every $()id exists in the markup', missing.length === 0, missing)
+
+// The one <script> must parse: extract it and hand it to the checker as syntax only.
+const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1])
+check('the panel has exactly one script block', scripts.length === 1, scripts.length)
+
+for (const fn of ['applyModelShape', 'buildBackground', 'resolutionTierFor', 'fillEnum']) {
+  check(`${fn}() is defined once`, (html.match(new RegExp(`function ${fn}\\(`, 'g')) || []).length === 1)
+}
+
+// The model dropdown must never offer the speciality endpoints (they take different inputs).
+check('the dropdown filters by kind', /entry\.kind \|\|/.test(html) && /kind !== \(state\.mode === 'edit'/.test(html))
+
+// Shape controls must be wired into the job payload.
+check('aspect_ratio reaches the job payload', /shaped\.aspect_ratio = \$\('aspect'\)\.value/.test(html))
+check('resolution reaches the job payload', /shaped\.resolution = \$\('resolution'\)\.value/.test(html))
+check('thinking_level reaches the job payload', /shaped\.thinking_level = \$\('thinking'\)\.value/.test(html))
+check('background reaches the job payload', /background: state\.schema && state\.schema\.background \? state\.bg/.test(html))
+
+// A ratio model must not also receive a pixel size, or applySize would overwrite the chosen ratio.
+check('pixel size is skipped for ratio models', /if \(!aspectBased\) payload\.size =/.test(html))
+
+console.log(failures ? `\n${failures} check(s) failed` : '\npanel checks passed')
+process.exit(failures ? 1 : 0)

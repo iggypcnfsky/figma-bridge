@@ -243,10 +243,21 @@
         <span class="dimline" id="sizeHint">W×H, or Use selection to match the frame</span>
       </div>
 
+      <div class="row hidden" id="ratioRow">
+        <label class="inline">Aspect <select id="aspect"></select></label>
+        <label class="inline">Resolution <select id="resolution"></select></label>
+      </div>
+
       <div class="pair" id="imgOpts">
         <label>reasoning <select id="reasoning"></select></label>
         <label>quality <select id="quality"></select></label>
       </div>
+
+      <div class="pair" id="extraOpts">
+        <label>thinking <select id="thinking"></select></label>
+      </div>
+
+      <div class="segment hidden" id="bgSeg" title="transparent keeps the alpha channel when the model supports it"></div>
 
       <div id="cost"></div>
       <button id="go">Generate</button>
@@ -322,6 +333,7 @@
       const state = {
         models: {},
         schema: null,
+        bg: 'auto',
         mode: 'gen',
         art: 'image',
         svg: { loaded: false, configured: false, models: [], usable: { generate: [], vectorize: [] }, default: {}, error: null },
@@ -508,6 +520,7 @@
           state.schema = data.fields || {}
           fillEnum('reasoning', 'reasoning_effort')
           fillEnum('quality', 'quality')
+          applyModelShape()
           updateCost()
         } catch (err) {
           log(err.message)
@@ -521,7 +534,7 @@
         if (!fieldInfo || !fieldInfo.enum) {
           parent.classList.add('hidden')
           select.innerHTML = ''
-          return
+          return false
         }
         parent.classList.remove('hidden')
         select.innerHTML = ''
@@ -532,6 +545,89 @@
           select.appendChild(option)
         }
         select.value = fieldInfo.default && fieldInfo.enum.includes(fieldInfo.default) ? fieldInfo.default : fieldInfo.enum[0]
+        return true
+      }
+
+      function fillSelect(elementId, values) {
+        const select = $(elementId)
+        select.innerHTML = ''
+        for (const value of values) {
+          const option = document.createElement('option')
+          option.value = value
+          option.textContent = value
+          select.appendChild(option)
+        }
+      }
+
+      /** Najmniejszy tier rozdzielczości, który pokrywa dłuższą krawędź. */
+      function resolutionTierFor(longEdge) {
+        const px = { '1K': 1024, '2K': 2048, '4K': 4096, '8K': 8192 }
+        const tiers = Object.keys(px)
+        return tiers.find((tier) => px[tier] >= longEdge) || tiers[tiers.length - 1]
+      }
+
+      // The model decides the form: a ratio-only model (Gemini) gets aspect + resolution instead of
+      // free W×H, and background / thinking appear only where the schema actually has them.
+      function applyModelShape() {
+        const entry = state.models[$('model').value] || {}
+        const aspectBased = entry.sizeMode === 'aspect'
+        $('ratioRow').classList.toggle('hidden', !aspectBased)
+        $('sizeRow').classList.toggle('hidden', aspectBased)
+
+        if (aspectBased) {
+          const values = entry.aspects || ['auto', '1:1', '16:9', '9:16', '4:3', '3:4']
+          fillSelect('aspect', values)
+          $('aspect').value = values.includes('auto') ? 'auto' : values[0]
+        }
+
+        const hasResolution = fillEnum('resolution', 'resolution')
+        if (hasResolution && aspectBased) {
+          // default the tier to the one the current frame implies; the user can still change it
+          const size = currentSize()
+          const tier = resolutionTierFor(Math.max(size.width || 1024, size.height || 1024))
+          if ([...$('resolution').options].some((option) => option.value === tier)) $('resolution').value = tier
+        }
+
+        const thinkingValues = entry.thinkingLevels && state.schema && state.schema.thinking_level ? entry.thinkingLevels : null
+        const thinkingLabel = $('thinking').parentElement
+        if (!thinkingValues) {
+          thinkingLabel.classList.add('hidden')
+          $('thinking').innerHTML = ''
+        } else {
+          thinkingLabel.classList.remove('hidden')
+          fillSelect('thinking', thinkingValues)
+          $('thinking').value = thinkingValues.includes('medium') ? 'medium' : thinkingValues[0]
+        }
+
+        buildBackground(entry)
+        $('sizeHint').textContent = aspectBased
+          ? 'the model takes a ratio, not pixels'
+          : aspectNote('W×H, or Use selection to match the frame')
+      }
+
+      function buildBackground(entry) {
+        const segment = $('bgSeg')
+        const field = state.schema && state.schema.background
+        const values = (field && field.enum) || entry.backgroundValues || null
+        if (!values || values.length === 0) {
+          segment.classList.add('hidden')
+          segment.innerHTML = ''
+          return
+        }
+        if (!values.includes(state.bg)) state.bg = values.includes('auto') ? 'auto' : values[0]
+        segment.classList.remove('hidden')
+        segment.innerHTML = ''
+        for (const value of values) {
+          const button = document.createElement('button')
+          button.textContent = value
+          if (value === state.bg) button.classList.add('on')
+          button.onclick = () => {
+            state.bg = value
+            buildBackground(entry)
+            updateCost()
+          }
+          segment.appendChild(button)
+        }
       }
 
       // ---------------------------------------------------------------- koszt
@@ -1064,7 +1160,10 @@
         state.custom = { width: Math.round(width), height: Math.round(height) }
         $('sizeW').value = state.custom.width
         $('sizeH').value = state.custom.height
-        $('sizeHint').textContent = aspectNote('W×H, or Use selection to match the frame')
+        const entry = state.models[$('model').value] || {}
+        $('sizeHint').textContent = entry.sizeMode === 'aspect'
+          ? 'the model takes a ratio, not pixels'
+          : aspectNote('W×H, or Use selection to match the frame')
         updateCost()
       }
 
@@ -1083,13 +1182,10 @@
         if (!pricing) return ($('cost').textContent = '')
         const dims = currentSize()
         // Dwa sposoby liczenia: stała liczba tokenów na tier (Gemini) albo jakość × pole (OpenAI).
-        // Tier bierzemy z dłuższej krawędzi — img-forge robi to samo, więc wycena i wynik się zgadzają.
-        const resolutionTierFor = (longEdge) => {
-          const px = { '1K': 1024, '2K': 2048, '4K': 4096, '8K': 8192 }
-          const tiers = Object.keys(px)
-          return tiers.find((tier) => px[tier] >= longEdge) || tiers[tiers.length - 1]
-        }
-        const tier = resolutionTierFor(Math.max(dims.width, dims.height))
+        // Gdy model ma selektor rozdzielczości, liczy się jego wartość; inaczej dłuższa krawędź.
+        const resSelect = $('resolution')
+        const resVisible = resSelect.parentElement && !resSelect.parentElement.classList.contains('hidden')
+        const tier = (resVisible && resSelect.value) || resolutionTierFor(Math.max(dims.width, dims.height))
         const tierTokens = pricing.imageTokensByResolution ? pricing.imageTokensByResolution[tier] : null
         const base = tierTokens || (pricing.baseImageTokens && pricing.baseImageTokens[quality])
         if (!base) return ($('cost').textContent = '')
@@ -1443,6 +1539,10 @@
           model: $('model').value,
           quality: $('quality').value,
           reasoning: $('reasoning').value,
+          aspect: $('aspect').value,
+          resolution: $('resolution').value,
+          thinking: $('thinking').value,
+          bg: state.bg,
           art: state.art,
           svgModel: $('svgModel').value,
           trace: $('traceRef').checked,
@@ -1458,8 +1558,16 @@
         const size = snapshot.size || snapshot.custom || { width: 1024, height: 1024 }
         setSize(size.width, size.height)
         if (snapshot.model) $('model').value = snapshot.model
+        applyModelShape()
         if (snapshot.quality) $('quality').value = snapshot.quality
         if (snapshot.reasoning) $('reasoning').value = snapshot.reasoning
+        if (snapshot.aspect) $('aspect').value = snapshot.aspect
+        if (snapshot.resolution) $('resolution').value = snapshot.resolution
+        if (snapshot.thinking) $('thinking').value = snapshot.thinking
+        if (snapshot.bg) {
+          state.bg = snapshot.bg
+          buildBackground(state.models[$('model').value] || {})
+        }
         $('traceRef').checked = Boolean(snapshot.trace)
         if (snapshot.svgModel) $('svgModel').value = snapshot.svgModel
         $('prompt').disabled = state.art === 'vector' && $('traceRef').checked
@@ -1753,16 +1861,30 @@
               base.width + '×' + base.height + ' — repaint the mask on this reference (fal requires identical sizes)')
           }
           const refs = state.mode === 'edit' ? [base, ...extraRefs].filter(Boolean) : []
+          const modelEntry = state.models[$('model').value] || {}
+          const aspectBased = modelEntry.sizeMode === 'aspect'
+          void dims // kept for the job card; a ratio model never receives a pixel size
+
+          // Każdy model dostaje tylko to, co ma w schemacie: NB3 proporcję + tier + thinking,
+          // GPT Image nadal piksele. `set` idzie do `img … --set key=value`.
+          const shaped = {}
+          if (aspectBased && $('aspect').value) shaped.aspect_ratio = $('aspect').value
+          const resLabel = $('resolution').parentElement
+          if (resLabel && !resLabel.classList.contains('hidden') && $('resolution').value) shaped.resolution = $('resolution').value
+          const thinkLabel = $('thinking').parentElement
+          if (thinkLabel && !thinkLabel.classList.contains('hidden') && $('thinking').value) shaped.thinking_level = $('thinking').value
+
           const payload = {
             mode: state.mode,
             model: $('model').value,
             prompt: expanded,
-            size: dims.width + 'x' + dims.height,
             reasoning: $('reasoning').value || undefined,
             quality: $('quality').value || undefined,
-            background: state.mode === 'edit' ? 'opaque' : undefined,
+            background: state.schema && state.schema.background ? state.bg : undefined,
             confirmCost: true,
           }
+          if (!aspectBased) payload.size = dims.width + 'x' + dims.height
+          if (Object.keys(shaped).length) payload.set = shaped
           if (state.mode === 'edit') {
             payload.refs = refs.map((ref) => ({ filename: ref.filename, base64: ref.base64 }))
           }
@@ -1857,6 +1979,8 @@
         updateCost()
       }
       $('quality').onchange = () => updateCost()
+      $('resolution').onchange = () => updateCost()
+      $('aspect').onchange = () => updateCost()
       $('prompt').oninput = () => updateCost()
       $('go').onclick = run
 

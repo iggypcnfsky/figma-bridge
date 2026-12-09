@@ -212,11 +212,14 @@ and Agents.
 | **Image / Vector** | what Generate makes: a raster image through fal, or real SVG paths through QuiverAI (see [Vector generation](#vector-generation-quiverai)) |
 | **Model** | populated from `GET /image/models` (a small registry in `img-forge/models.json`) |
 | **reasoning / quality** | populated from that model's **OpenAPI schema**, so the dropdowns can only offer values the endpoint accepts; a model without the field hides it |
+| **Aspect / Resolution** | for ratio-only models (Nano Banana 3): the supported ratios plus `auto`, and the model's own `1K…8K` tier. The tier starts at what the current frame implies, so a 2698 px banner is not quietly generated at 1K. Free W×H is hidden — that model has no custom size |
+| **thinking** | models that expose `thinking_level` (Nano Banana 3) get `low / medium / high`; absent from the schema means absent from the panel |
+| **background** | a segment rendered from the schema enum: `auto / transparent / opaque`. `transparent` returns a real RGBA PNG, so it can sit on the canvas over anything |
 | **Use selection / Add selection / Add image…** | references for Edit: *Use selection* makes the selected frame the base (exported at 2×, sets the output size), *Add selection* appends another canvas selection as `#image2`, `#image3`…, *Add image…* takes files from disk; 100 px thumbnails with the file name underneath, ✕ to drop one |
 | **Paint mask…** | constrain the edit to an area: paint over the reference with the brush (erase with `E`), name the mask, `+` starts another in a new colour |
 | **Corner grips** | any of the four corners drags the window (double-click resets); the preview and the mask canvas grow with it, and the size is remembered |
 | **Prompt** | text; for Edit this describes the change |
-| **Size (W × H)** | the only size control: type it (64–8192 px) or derive it from a selection — *Use selection* fills both fields, so an edit matches its frame instead of being re-cropped |
+| **Size (W × H)** | the size control for pixel-based models (GPT Image, FLUX): type it (64–8192 px) or derive it from a selection — *Use selection* fills both fields, so an edit matches its frame instead of being re-cropped. Ratio-only models swap this row for **Aspect / Resolution** |
 | **≈ $0.0123 · 1024×1024 · high** | token-based estimate before you spend anything |
 | **Generate / Edit image** | posts the job, polls it, streams the log |
 | **Insert on canvas** | a plain rectangle with an image fill at the viewport centre — a picture on the canvas, not a frame child. Every finished job is inserted automatically (no checkbox); *Insert on canvas* re-inserts the previewed one |
