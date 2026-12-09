@@ -217,8 +217,19 @@
         </div>
       </div>
 
+      <div class="segment hidden" id="opSeg" title="What to run with the reference image">
+        <button data-op="edit" class="on">Edit</button>
+        <button data-op="segment">Cut out</button>
+        <button data-op="upsample">Upsample</button>
+        <button data-op="svg">SVG layers</button>
+      </div>
+
       <label id="modelRow">Model
         <select id="model"></select>
+      </label>
+
+      <label id="objectsRow" class="hidden">Objects
+        <input id="objects" type="text" placeholder="car, tree — comma separated; the prompt works too" />
       </label>
 
       <label id="svgModelRow" class="hidden">Vector model
@@ -334,6 +345,7 @@
         models: {},
         schema: null,
         bg: 'auto',
+        op: 'edit',
         mode: 'gen',
         art: 'image',
         svg: { loaded: false, configured: false, models: [], usable: { generate: [], vectorize: [] }, default: {}, error: null },
@@ -485,28 +497,34 @@
       // ---------------------------------------------------------------- model
       // Registry można zmienić w models.json i panel ma to zobaczyć bez re-runu pluginu,
       // więc odświeżamy listę przy każdym rozwinięciu — zachowując wybór, jeśli model nadal istnieje.
+      /** Options for the current tab only: gen models for Generate, edit models for Edit. */
+      function fillModelSelect() {
+        const select = $('model')
+        const kind = state.mode === 'edit' ? 'edit' : 'gen'
+        select.innerHTML = ''
+        for (const [id, entry] of Object.entries(state.models)) {
+          const entryKind = entry.kind || (/\/edit$/.test(id) ? 'edit' : 'gen')
+          if (entryKind !== kind) continue
+          const option = document.createElement('option')
+          option.value = id
+          option.textContent = entry.label || id
+          select.appendChild(option)
+        }
+      }
+
       async function loadModels({ preserve = false } = {}) {
         const previous = $('model').value
         try {
           const data = await api('/image/models')
           state.models = data.models || {}
-          const select = $('model')
-          select.innerHTML = ''
-          for (const [id, entry] of Object.entries(state.models)) {
-            // upsample / segment / svg-layering take different inputs, so they never belong in this dropdown
-            const kind = entry.kind || (/\/edit$/.test(id) ? 'edit' : 'gen')
-            if (kind !== (state.mode === 'edit' ? 'edit' : 'gen')) continue
-            const option = document.createElement('option')
-            option.value = id
-            option.textContent = entry.label || id
-            select.appendChild(option)
-          }
-          state.imageDefaults = { gen: data.default, edit: data.editDefault }
-          const fallback = state.mode === 'edit' ? data.editDefault : data.default
+          state.imageDefaults = { gen: data.default, edit: data.editDefault, ...(data.defaults || {}) }
+          fillModelSelect()
+          const fallback = state.mode === 'edit' ? state.imageDefaults.edit : state.imageDefaults.gen
           const wanted = preserve && state.models[previous] ? previous : fallback
-          if (wanted) select.value = wanted
+          if (wanted) $('model').value = wanted
           // schema to osobne (wolniejsze) zapytanie — tylko gdy model faktycznie się zmienił
-          if (!state.schema || select.value !== previous) await loadSchema()
+          if (state.mode === 'edit' && state.op && state.op !== 'edit') await loadOpSchema()
+          else if (!state.schema || $('model').value !== previous) await loadSchema()
         } catch (err) {
           log(err.message)
         }
@@ -566,29 +584,92 @@
         return tiers.find((tier) => px[tier] >= longEdge) || tiers[tiers.length - 1]
       }
 
+      /** The operations the Edit tab can run on the reference image. */
+      const OPS = {
+        edit: { label: 'Edit the image', icon: 'image' },
+        segment: { label: 'Cut out', icon: 'image' },
+        upsample: { label: 'Upsample', icon: 'image' },
+        svg: { label: 'Make SVG layers', icon: 'vector' },
+      }
+
+      function currentOp() {
+        return state.mode === 'edit' ? state.op || 'edit' : 'gen'
+      }
+
+      function opEndpoint(op) {
+        const defaults = state.imageDefaults || {}
+        if (op === 'gen') return defaults.gen
+        if (op === 'edit') return defaults.edit
+        return defaults[op] || null
+      }
+
+      /** Which registry entry the current job actually targets. */
+      function currentEndpoint() {
+        const op = currentOp()
+        return op === 'gen' || op === 'edit' ? $('model').value : opEndpoint(op)
+      }
+
+      function setOp(op) {
+        state.op = op
+        for (const button of document.querySelectorAll('#opSeg button')) {
+          button.classList.toggle('on', button.dataset.op === op)
+        }
+        applyModeVisibility()
+        loadOpSchema()
+        updateCost()
+      }
+
+      /** Swap the schema for the endpoint the chosen operation uses (upsample / segment / svg). */
+      async function loadOpSchema() {
+        const endpoint = currentEndpoint()
+        if (!endpoint) return
+        try {
+          const data = await api('/image/schema?model=' + encodeURIComponent(endpoint))
+          state.schema = data.fields || {}
+          fillEnum('reasoning', 'reasoning_effort')
+          fillEnum('quality', 'quality')
+          applyModelShape()
+          updateCost()
+        } catch (err) {
+          log(err.message)
+        }
+      }
+
       // The model decides the form: a ratio-only model (Gemini) gets aspect + resolution instead of
       // free W×H, and background / thinking appear only where the schema actually has them.
       function applyModelShape() {
-        const entry = state.models[$('model').value] || {}
-        const aspectBased = entry.sizeMode === 'aspect'
-        $('ratioRow').classList.toggle('hidden', !aspectBased)
-        $('sizeRow').classList.toggle('hidden', aspectBased)
+        const op = currentOp()
+        const pixelOp = op === 'gen' || op === 'edit'
+        const entry = state.models[currentEndpoint()] || {}
+        const aspectBased = pixelOp && entry.sizeMode === 'aspect'
 
+        const previousAspect = $('aspect').value
+        $('aspect').parentElement.classList.toggle('hidden', !aspectBased)
         if (aspectBased) {
           const values = entry.aspects || ['auto', '1:1', '16:9', '9:16', '4:3', '3:4']
           fillSelect('aspect', values)
-          $('aspect').value = values.includes('auto') ? 'auto' : values[0]
+          $('aspect').value = values.includes(previousAspect)
+            ? previousAspect
+            : values.includes('auto') ? 'auto' : values[0]
         }
 
+        const previousTier = $('resolution').value
         const hasResolution = fillEnum('resolution', 'resolution')
-        if (hasResolution && aspectBased) {
-          // default the tier to the one the current frame implies; the user can still change it
-          const size = currentSize()
-          const tier = resolutionTierFor(Math.max(size.width || 1024, size.height || 1024))
-          if ([...$('resolution').options].some((option) => option.value === tier)) $('resolution').value = tier
+        if (hasResolution) {
+          const options = [...$('resolution').options].map((option) => option.value)
+          if (options.includes(previousTier)) $('resolution').value = previousTier
+          else if (aspectBased) {
+            // default the tier to the one the current frame implies; the user can still change it
+            const size = currentSize()
+            const tier = resolutionTierFor(Math.max(size.width || 1024, size.height || 1024))
+            if (options.includes(tier)) $('resolution').value = tier
+          }
         }
+        $('ratioRow').classList.toggle('hidden', !aspectBased && !hasResolution)
+        $('sizeRow').classList.toggle('hidden', !pixelOp || aspectBased)
 
-        const thinkingValues = entry.thinkingLevels && state.schema && state.schema.thinking_level ? entry.thinkingLevels : null
+        const thinkingValues =
+          pixelOp && entry.thinkingLevels && state.schema && state.schema.thinking_level ? entry.thinkingLevels : null
         const thinkingLabel = $('thinking').parentElement
         if (!thinkingValues) {
           thinkingLabel.classList.add('hidden')
@@ -599,10 +680,10 @@
           $('thinking').value = thinkingValues.includes('medium') ? 'medium' : thinkingValues[0]
         }
 
-        buildBackground(entry)
+        buildBackground(pixelOp ? entry : {})
         $('sizeHint').textContent = aspectBased
           ? 'the model takes a ratio, not pixels'
-          : aspectNote('W×H, or Use selection to match the frame')
+          : pixelOp ? aspectNote('W×H, or Use selection to match the frame') : ''
       }
 
       function buildBackground(entry) {
@@ -1175,12 +1256,20 @@
             : 'quiver · billed per token — the charge appears after the run'
           return
         }
-        const model = $('model').value
-        const entry = state.models[model]
+
+        const op = currentOp()
+        if (op === 'svg') {
+          $('cost').textContent = 'SVG layers · billed per produced layer — the charge appears after the run'
+          return
+        }
+
+        const endpoint = currentEndpoint()
+        const entry = state.models[endpoint]
         const pricing = entry && entry.pricing
-        const quality = $('quality').value || 'auto'
         if (!pricing) return ($('cost').textContent = '')
+
         const dims = currentSize()
+        const quality = $('quality').value || 'auto'
         // Dwa sposoby liczenia: stała liczba tokenów na tier (Gemini) albo jakość × pole (OpenAI).
         // Gdy model ma selektor rozdzielczości, liczy się jego wartość; inaczej dłuższa krawędź.
         const resSelect = $('resolution')
@@ -1190,17 +1279,20 @@
         const base = tierTokens || (pricing.baseImageTokens && pricing.baseImageTokens[quality])
         if (!base) return ($('cost').textContent = '')
         const tokens = tierTokens ? tierTokens : (base * dims.width * dims.height) / (1024 * 1024)
-        const maskCount = state.mode === 'edit' ? state.masks.filter((mask) => mask.base64).length : 0
-        // kilka masek = jeden obrazek-kolorowanka więcej w referencjach
-        const refCount = (state.mode === 'edit' ? state.refs.length : 0) + (maskCount > 1 ? 1 : 0)
+
+        const maskCount = state.mode === 'edit' && op === 'edit' ? state.masks.filter((mask) => mask.base64).length : 0
+        const refCount = op === 'gen' ? 0 : state.refs.length + (maskCount > 1 ? 1 : 0)
         const refs = refCount * (pricing.referenceTokensPerImage || 0)
+        const objects = $('objects').value.split(',').filter((value) => value.trim()).length
+        const images = op === 'segment' ? Math.max(1, objects) : op === 'upsample' ? Math.max(1, state.refs.length) : 1
         const promptTokens = Math.max(1, Math.ceil(($('prompt').value || '').length / 4))
         const cost =
-          (tokens * pricing.imageOutputTokensPerM) / 1e6 +
+          (tokens * images * pricing.imageOutputTokensPerM) / 1e6 +
           ((promptTokens + refs) * pricing.textInputTokensPerM) / 1e6
         const rounded = Math.ceil(cost * 10000) / 10000
         $('cost').textContent =
           '≈ $' + rounded.toFixed(4) +
+          (images > 1 ? ' · ' + images + ' outputs' : '') +
           (maskCount > 1 ? ' · ' + maskCount + ' masks combined' : '') +
           (tierTokens ? ' · ' + tier : ' · ' + dims.width + '×' + dims.height + ' · ' + quality)
       }
@@ -1379,23 +1471,36 @@
       function applyModeVisibility() {
         const mode = state.mode
         const vector = mode === 'gen' && state.art === 'vector'
+        const op = currentOp()
+        const isEdit = mode === 'edit'
+        const pureEdit = isEdit && op === 'edit'
+        const extraOp = isEdit && op !== 'edit'
+
         $('artTabs').classList.toggle('hidden', mode !== 'gen')
-        $('refRow').classList.toggle('hidden', !(mode === 'edit' || vector))
-        // maski to mechanizm fala (obszar do zmiany) — wektor ich nie używa
-        $('maskRow').classList.toggle('hidden', vector)
-        $('maskList').classList.toggle('hidden', vector)
-        if (vector) $('maskEditor').classList.add('hidden')
-        const icon = mode === 'edit' ? ICONS.image : vector ? ICONS.vector : ICONS.spark
-        const label = mode === 'edit' ? 'Edit the image' : vector ? 'Generate vector' : 'Generate'
-        $('go').innerHTML = icon + '<span>' + label + '</span>'
-        $('prompt').placeholder = vector
-          ? 'Describe the artwork — e.g. "minimal line-art fox, two colours, no background"'
-          : mode === 'edit'
-            ? 'Describe the change — point at pictures and masks: #image2, #mask1'
-            : 'Describe the image — point at references as #image2'
-        $('sizeHint').textContent = vector
-          ? 'W×H for the placed vector — empty keeps the SVG size'
-          : 'W×H, or Use selection to match the frame'
+        $('opSeg').classList.toggle('hidden', !isEdit)
+        $('refRow').classList.toggle('hidden', !(isEdit || vector))
+        // maski to mechanizm fala (obszar do zmiany) — tylko czysty Edit
+        $('maskRow').classList.toggle('hidden', vector || !pureEdit)
+        $('maskList').classList.toggle('hidden', vector || !pureEdit)
+        if (vector || !pureEdit) $('maskEditor').classList.add('hidden')
+        $('objectsRow').classList.toggle('hidden', !(isEdit && op === 'segment'))
+        $('modelRow').classList.toggle('hidden', extraOp)
+        $('prompt').disabled = (isEdit && op === 'upsample') || (vector && $('traceRef').checked)
+
+        const icon = op === 'svg' ? ICONS.vector : op === 'segment' || op === 'edit' ? ICONS.image : ICONS.spark
+        const label = (OPS[op] || OPS.edit).label
+        $('go').innerHTML = icon + '<span>' + (mode === 'gen' ? (vector ? 'Generate vector' : 'Generate') : label) + '</span>'
+        $('prompt').placeholder = op === 'upsample'
+          ? 'upsample has no prompt — it just enlarges the reference'
+          : op === 'segment'
+            ? 'Optional — describe what to cut out, or list objects below'
+            : op === 'svg'
+              ? 'Describe the artwork and how it should be split into layers'
+              : vector
+                ? 'Describe the artwork — e.g. "minimal line-art fox, two colours, no background"'
+                : mode === 'edit'
+                  ? 'Describe the change — point at pictures and masks: #image2, #mask1'
+                  : 'Describe the image — point at references as #image2'
       }
 
       async function loadSvgModels() {
@@ -1505,13 +1610,19 @@
         }
         applyModeVisibility()
         updateModeHint()
-        const preferred = state.imageDefaults && state.imageDefaults[mode]
-        const wanted = preferred && state.models[preferred] ? preferred : null
-        if (wanted) $('model').value = wanted
-        if (mode === 'gen' && state.art === 'vector') {
-          if (!state.svg.loaded) loadSvgModels()
+        const extraOp = mode === 'edit' && state.op && state.op !== 'edit'
+        if (extraOp) {
+          loadOpSchema()
         } else {
-          loadSchema()
+          fillModelSelect()
+          const preferred = state.imageDefaults && state.imageDefaults[mode]
+          const wanted = preferred && state.models[preferred] ? preferred : null
+          if (wanted) $('model').value = wanted
+          if (mode === 'gen' && state.art === 'vector') {
+            if (!state.svg.loaded) loadSvgModels()
+          } else {
+            loadSchema()
+          }
         }
         updateCost()
       }
@@ -1537,6 +1648,7 @@
           size: { ...state.custom },
           custom: copy(state.custom),
           model: $('model').value,
+          op: state.op,
           quality: $('quality').value,
           reasoning: $('reasoning').value,
           aspect: $('aspect').value,
@@ -1558,6 +1670,11 @@
         const size = snapshot.size || snapshot.custom || { width: 1024, height: 1024 }
         setSize(size.width, size.height)
         if (snapshot.model) $('model').value = snapshot.model
+        if (snapshot.op) state.op = snapshot.op
+        for (const button of document.querySelectorAll('#opSeg button')) {
+          button.classList.toggle('on', button.dataset.op === state.op)
+        }
+        applyModeVisibility()
         applyModelShape()
         if (snapshot.quality) $('quality').value = snapshot.quality
         if (snapshot.reasoning) $('reasoning').value = snapshot.reasoning
@@ -1688,18 +1805,30 @@
                       log('auto-inserted vector ' + entry.id.slice(0, 8) + ' · ' + result.width + '×' + result.height)
                     }
                   } else {
+                    const result = info.result || {}
                     if (focused || newest) {
-                      state.result = info.result
-                      if (info.result && info.result.base64) showImageResult(info.result)
+                      state.result = result
+                      if (result.svg) showVectorResult(result)
+                      else if (result.base64) showImageResult(result)
                     }
-                    if (info.result && info.result.base64) {
+                    if (result.svg) {
+                      toPlugin({
+                        type: 'insertSvg',
+                        svg: result.svg,
+                        width: result.width || entry.width,
+                        height: result.height || entry.height,
+                        name: 'Bridge / SVG layers — ' + (entry.rawPrompt || 'layers').replace(/\s+/g, ' ').slice(0, 40),
+                      })
+                      log('auto-inserted vector ' + entry.id.slice(0, 8))
+                    } else if (result.base64) {
                       toPlugin({
                         type: 'insertImage',
-                        base64: info.result.base64,
-                        width: info.result.width || entry.width,
-                        height: info.result.height || entry.height,
+                        base64: result.base64,
+                        width: result.width || entry.width,
+                        height: result.height || entry.height,
                       })
-                      log('auto-inserted job ' + entry.id.slice(0, 8))
+                      const more = Array.isArray(result.files) ? result.files.length - 1 : 0
+                      log('auto-inserted job ' + entry.id.slice(0, 8) + (more > 0 ? ' (first of ' + (more + 1) + ' — the rest are in the job folder)' : ''))
                     }
                   }
                 } else if (info.status === 'error') {
@@ -1822,15 +1951,19 @@
 
       async function run() {
         if (state.mode === 'gen' && state.art === 'vector') return runVector()
+        const op = currentOp()
         const prompt = $('prompt').value.trim()
-        if (!prompt) return log('prompt is empty')
-        if (state.mode === 'edit' && state.refs.length === 0) {
+        // upsample has no prompt; every other operation needs one (segment: prompt or objects)
+        if (op !== 'upsample' && !prompt && !(op === 'segment' && $('objects').value.trim())) {
+          return log('prompt is empty')
+        }
+        if ((op === 'edit' || op === 'segment' || op === 'upsample') && state.refs.length === 0) {
           toPlugin({ type: 'exportSelection' })
-          log('edit needs a reference — select a frame, or use "Add image…"')
+          log(op + ' needs a reference — select a frame, or use "Add image…"')
           return
         }
 
-        const masks = state.mode === 'edit' ? state.masks.filter((mask) => mask.base64) : []
+        const masks = state.mode === 'edit' && op === 'edit' ? state.masks.filter((mask) => mask.base64) : []
         if (state.mode === 'gen' && state.refs.length > 0) {
           log('generating a NEW image — ' + state.refs.length + ' reference(s) are ignored here (Edit uses them)')
         }
@@ -1861,8 +1994,10 @@
               base.width + '×' + base.height + ' — repaint the mask on this reference (fal requires identical sizes)')
           }
           const refs = state.mode === 'edit' ? [base, ...extraRefs].filter(Boolean) : []
-          const modelEntry = state.models[$('model').value] || {}
-          const aspectBased = modelEntry.sizeMode === 'aspect'
+          const endpoint = currentEndpoint()
+          const pixelOp = op === 'gen' || op === 'edit'
+          const modelEntry = state.models[endpoint] || {}
+          const aspectBased = pixelOp && modelEntry.sizeMode === 'aspect'
           void dims // kept for the job card; a ratio model never receives a pixel size
 
           // Każdy model dostaje tylko to, co ma w schemacie: NB3 proporcję + tier + thinking,
@@ -1872,23 +2007,29 @@
           const resLabel = $('resolution').parentElement
           if (resLabel && !resLabel.classList.contains('hidden') && $('resolution').value) shaped.resolution = $('resolution').value
           const thinkLabel = $('thinking').parentElement
-          if (thinkLabel && !thinkLabel.classList.contains('hidden') && $('thinking').value) shaped.thinking_level = $('thinking').value
+          if (pixelOp && thinkLabel && !thinkLabel.classList.contains('hidden') && $('thinking').value) shaped.thinking_level = $('thinking').value
 
           const payload = {
-            mode: state.mode,
-            model: $('model').value,
-            prompt: expanded,
-            reasoning: $('reasoning').value || undefined,
-            quality: $('quality').value || undefined,
-            background: state.schema && state.schema.background ? state.bg : undefined,
+            mode: op,
+            model: endpoint,
             confirmCost: true,
           }
-          if (!aspectBased) payload.size = dims.width + 'x' + dims.height
+          if (op !== 'upsample') payload.prompt = expanded
+          if (pixelOp) {
+            payload.reasoning = $('reasoning').value || undefined
+            payload.quality = $('quality').value || undefined
+            payload.background = state.schema && state.schema.background ? state.bg : undefined
+            if (!aspectBased) payload.size = dims.width + 'x' + dims.height
+          }
+          if (op === 'segment') {
+            const objects = $('objects').value.split(',').map((value) => value.trim()).filter(Boolean)
+            if (objects.length) payload.objects = objects
+          }
           if (Object.keys(shaped).length) payload.set = shaped
           if (state.mode === 'edit') {
             payload.refs = refs.map((ref) => ({ filename: ref.filename, base64: ref.base64 }))
           }
-          if (passMask) payload.mask = { filename: 'mask.png', base64: passMask.base64 }
+          if (passMask && op === 'edit') payload.mask = { filename: 'mask.png', base64: passMask.base64 }
 
           // snapshot PRZED wysłaniem: w trakcie requestu nie chcemy już nic zmieniać
           const snapshot = snapshotState()
@@ -2160,6 +2301,12 @@
       for (const button of document.querySelectorAll('#artTabs button')) {
         button.onclick = () => setArt(button.dataset.art)
       }
+
+      for (const button of document.querySelectorAll('#opSeg button')) {
+        button.onclick = () => setOp(button.dataset.op)
+      }
+
+      $('objects').oninput = () => updateCost()
 
       $('traceRef').onchange = () => {
         const trace = $('traceRef').checked

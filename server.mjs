@@ -313,23 +313,38 @@ function dispatch() {
   }
 }
 
+/** Every endpoint the panel can drive; each maps to an img-forge command of the same name. */
+const IMAGE_MODES = ['gen', 'edit', 'upsample', 'segment', 'svg']
+
 /** Builds CLI arguments for one image job. */
 function imageArgs(body, refPaths) {
-  const args = [body.mode === 'edit' ? 'edit' : 'gen', '--prompt', String(body.prompt || ''), '--json']
+  const mode = IMAGE_MODES.includes(body.mode) ? body.mode : 'gen'
+  const args = [mode, '--json']
+  if (mode !== 'upsample' && body.prompt) args.push('--prompt', String(body.prompt))
   if (body.model) args.push('--model', String(body.model))
-  if (body.preset) args.push('--preset', String(body.preset))
-  if (body.reasoning) args.push('--reasoning', String(body.reasoning))
-  if (body.quality) args.push('--quality', String(body.quality))
-  if (body.background) args.push('--background', String(body.background))
+
+  if (mode === 'gen' || mode === 'edit') {
+    if (body.preset) args.push('--preset', String(body.preset))
+    if (body.reasoning) args.push('--reasoning', String(body.reasoning))
+    if (body.quality) args.push('--quality', String(body.quality))
+    if (body.background) args.push('--background', String(body.background))
+    if (body.thinking) args.push('--thinking', String(body.thinking))
+    if (body.aspect) args.push('--set', `aspect_ratio=${body.aspect}`)
+    if (body.size) args.push('--size', String(body.size))
+  }
+  if (mode === 'segment') {
+    if (body.objects) args.push('--objects', Array.isArray(body.objects) ? body.objects.join(',') : String(body.objects))
+    if (body.placement) args.push('--placement', String(body.placement))
+  }
+  if (body.resolution) args.push('--resolution', String(body.resolution))
   if (body.format) args.push('--format', String(body.format))
   if (body.n !== undefined) args.push('--n', String(body.n))
   if (body.seed !== undefined) args.push('--seed', String(body.seed))
   if (body.name) args.push('--name', String(body.name))
-  if (body.size) args.push('--size', String(body.size))
   if (body.out) args.push('--out', String(body.out))
   for (const [key, value] of Object.entries(body.set || {})) args.push('--set', `${key}=${value}`)
   for (const ref of refPaths) args.push('--ref', ref)
-  if (body.mask) args.push('--mask', String(body.mask))
+  if (body.mask && mode === 'edit') args.push('--mask', String(body.mask))
   if (body.dryRun) args.push('--dry-run')
   if (body.confirmCost) args.push('--yes')
   args.push('--max-usd', String(body.maxUsd !== undefined ? body.maxUsd : IMAGE_MAX_USD))
@@ -427,21 +442,28 @@ function startImageJob(job) {
         job.result = { dryRun: true, payload: payload.payload ?? null, model: payload.model, cost: payload.cost ?? null }
         return
       }
-      const file = payload.file
+      const listed = Array.isArray(payload.files) ? payload.files : []
+      const file = payload.file || listed[0] || null
+      const files = [...new Set([file, ...listed].filter(Boolean))]
       const bytes = file && existsSync(file) ? readFileSync(file) : null
+      const isSvg = Boolean(file && file.toLowerCase().endsWith('.svg'))
       job.result = {
         file,
+        files: files.map((entry) => (existsSync(entry) ? { file: entry, bytes: readFileSync(entry).length } : { file: entry })),
         cached: Boolean(payload.cached),
         model: payload.model,
+        kind: job.args[0],
         width: payload.width ?? null,
         height: payload.height ?? null,
         cost: payload.costEstimateUsd ?? null,
-        base64: bytes ? bytes.toString('base64') : null,
+        base64: bytes && !isSvg ? bytes.toString('base64') : null,
         bytes: bytes ? bytes.length : 0,
       }
+      // SVG layers come back as a file, not pixels — the panel previews and inserts it as vectors.
+      if (isSvg && bytes) job.result.svg = bytes.toString('utf8')
       // Kanał alfa bywa obecny w każdym PNG (colorType 6), więc patrzymy na PIKSELE:
       // ostrzeżenie ma sens tylko wtedy, gdy coś naprawdę jest przezroczyste.
-      const transparent = bytes ? pngHasTransparency(bytes) : null
+      const transparent = bytes && bytes[0] === 0x89 ? pngHasTransparency(bytes) : null
       if (transparent === true) {
         job.result.hasTransparency = true
         job.log.push('result has transparent pixels — they render black on a dark canvas')
@@ -495,10 +517,17 @@ function clampImageSize(size) {
 }
 
 function enqueueImageJob(body) {
-  const mode = body.mode === 'edit' ? 'edit' : 'gen'
-  if (!body.prompt || String(body.prompt).trim() === '') throw new Error('prompt is required')
+  const mode = IMAGE_MODES.includes(body.mode) ? body.mode : 'gen'
+  const prompt = String(body.prompt || '').trim()
   const refs = Array.isArray(body.refs) ? body.refs : []
-  if (mode === 'edit' && refs.length === 0) throw new Error('edit needs at least one reference image')
+  const objects = Array.isArray(body.objects) ? body.objects.filter(Boolean) : []
+  if ((mode === 'gen' || mode === 'edit' || mode === 'svg') && !prompt) throw new Error('prompt is required')
+  if ((mode === 'edit' || mode === 'upsample' || mode === 'segment') && refs.length === 0) {
+    throw new Error(`${mode} needs at least one reference image`)
+  }
+  if (mode === 'segment' && !prompt && objects.length === 0 && !body.mask) {
+    throw new Error('segment needs a prompt, an objects list or a marked image')
+  }
 
   const id = randomUUID()
   const dir = join(JOB_DIR, id)
@@ -532,7 +561,8 @@ function enqueueImageJob(body) {
     }
   }
 
-  const sized = clampImageSize(body.size)
+  const pixelMode = mode === 'gen' || mode === 'edit'
+  const sized = pixelMode ? clampImageSize(body.size) : { size: undefined, note: null }
   const args = imageArgs(
     Object.assign({}, body, { size: sized.size }, maskPath ? { mask: maskPath } : {}),
     refPaths,

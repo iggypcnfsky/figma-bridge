@@ -35,16 +35,25 @@ for (const fn of ['applyModelShape', 'buildBackground', 'resolutionTierFor', 'fi
 }
 
 // The model dropdown must never offer the speciality endpoints (they take different inputs).
-check('the dropdown filters by kind', /entry\.kind \|\|/.test(html) && /kind !== \(state\.mode === 'edit'/.test(html))
+check('the dropdown filters by kind', /entry\.kind \|\|/.test(html) && /entryKind !== kind/.test(html))
 
 // Shape controls must be wired into the job payload.
 check('aspect_ratio reaches the job payload', /shaped\.aspect_ratio = \$\('aspect'\)\.value/.test(html))
 check('resolution reaches the job payload', /shaped\.resolution = \$\('resolution'\)\.value/.test(html))
 check('thinking_level reaches the job payload', /shaped\.thinking_level = \$\('thinking'\)\.value/.test(html))
-check('background reaches the job payload', /background: state\.schema && state\.schema\.background \? state\.bg/.test(html))
+check('background reaches the job payload', /payload\.background = state\.schema && state\.schema\.background \? state\.bg/.test(html))
 
 // A ratio model must not also receive a pixel size, or applySize would overwrite the chosen ratio.
 check('pixel size is skipped for ratio models', /if \(!aspectBased\) payload\.size =/.test(html))
+
+// The Edit tab offers the other Nano Banana endpoints.
+for (const op of ['edit', 'segment', 'upsample', 'svg']) {
+  check(`op button ${op} exists`, new RegExp(`data-op="${op}"`).test(html))
+}
+check('the op segment reaches the payload', /mode: op,/.test(html) && /const op = currentOp\(\)/.test(html))
+check('segment sends its objects', /payload\.objects = objects/.test(html))
+check('svg results are inserted as vectors', /if \(result\.svg\) \{\s*toPlugin\(\{\s*type: 'insertSvg'/.test(html))
+check('op buttons are wired', /querySelectorAll\('#opSeg button'\)/.test(html))
 
 console.log(failures ? `\n${failures} check(s) failed` : '\npanel checks passed')
 process.exit(failures ? 1 : 0)
