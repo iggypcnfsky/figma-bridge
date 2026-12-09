@@ -481,11 +481,15 @@
           const select = $('model')
           select.innerHTML = ''
           for (const [id, entry] of Object.entries(state.models)) {
+            // upsample / segment / svg-layering take different inputs, so they never belong in this dropdown
+            const kind = entry.kind || (/\/edit$/.test(id) ? 'edit' : 'gen')
+            if (kind !== (state.mode === 'edit' ? 'edit' : 'gen')) continue
             const option = document.createElement('option')
             option.value = id
             option.textContent = entry.label || id
             select.appendChild(option)
           }
+          state.imageDefaults = { gen: data.default, edit: data.editDefault }
           const fallback = state.mode === 'edit' ? data.editDefault : data.default
           const wanted = preserve && state.models[previous] ? previous : fallback
           if (wanted) select.value = wanted
@@ -1033,6 +1037,21 @@
         const size = currentSize()
         if (!size.width || !size.height) return defaultText
         const ratio = size.width / size.height
+        const entry = state.models[$('model').value]
+        if (entry && entry.sizeMode === 'aspect') {
+          // Gemini dostaje proporcję, nie piksele — pokaż, na co ta ramka się zaokrągli.
+          const aspects = { '1:1': 1, '4:3': 4 / 3, '3:4': 3 / 4, '16:9': 16 / 9, '9:16': 9 / 16, '3:2': 3 / 2, '2:3': 2 / 3, '4:5': 4 / 5, '5:4': 5 / 4, '21:9': 21 / 9 }
+          let best = '1:1'
+          let bestDelta = Infinity
+          for (const [key, value] of Object.entries(aspects)) {
+            const delta = Math.abs(Math.log(value / ratio))
+            if (delta < bestDelta) {
+              bestDelta = delta
+              best = key
+            }
+          }
+          return size.width + '×' + size.height + ' → ' + best + ' (model takes a ratio, not pixels)'
+        }
         if (ratio <= 3 && ratio >= 1 / 3) return defaultText
         const clamped =
           ratio > 3
@@ -1062,10 +1081,19 @@
         const pricing = entry && entry.pricing
         const quality = $('quality').value || 'auto'
         if (!pricing) return ($('cost').textContent = '')
-        const base = pricing.baseImageTokens && pricing.baseImageTokens[quality]
-        if (!base) return ($('cost').textContent = '')
         const dims = currentSize()
-        const tokens = (base * dims.width * dims.height) / (1024 * 1024)
+        // Dwa sposoby liczenia: stała liczba tokenów na tier (Gemini) albo jakość × pole (OpenAI).
+        // Tier bierzemy z dłuższej krawędzi — img-forge robi to samo, więc wycena i wynik się zgadzają.
+        const resolutionTierFor = (longEdge) => {
+          const px = { '1K': 1024, '2K': 2048, '4K': 4096, '8K': 8192 }
+          const tiers = Object.keys(px)
+          return tiers.find((tier) => px[tier] >= longEdge) || tiers[tiers.length - 1]
+        }
+        const tier = resolutionTierFor(Math.max(dims.width, dims.height))
+        const tierTokens = pricing.imageTokensByResolution ? pricing.imageTokensByResolution[tier] : null
+        const base = tierTokens || (pricing.baseImageTokens && pricing.baseImageTokens[quality])
+        if (!base) return ($('cost').textContent = '')
+        const tokens = tierTokens ? tierTokens : (base * dims.width * dims.height) / (1024 * 1024)
         const maskCount = state.mode === 'edit' ? state.masks.filter((mask) => mask.base64).length : 0
         // kilka masek = jeden obrazek-kolorowanka więcej w referencjach
         const refCount = (state.mode === 'edit' ? state.refs.length : 0) + (maskCount > 1 ? 1 : 0)
@@ -1078,7 +1106,7 @@
         $('cost').textContent =
           '≈ $' + rounded.toFixed(4) +
           (maskCount > 1 ? ' · ' + maskCount + ' masks combined' : '') +
-          ' · ' + dims.width + '×' + dims.height + ' · ' + quality
+          (tierTokens ? ' · ' + tier : ' · ' + dims.width + '×' + dims.height + ' · ' + quality)
       }
 
       // ---------------------------------------------------------------- agenci
@@ -1381,7 +1409,8 @@
         }
         applyModeVisibility()
         updateModeHint()
-        const wanted = Object.keys(state.models).find((id) => (mode === 'edit' ? /\/edit$/.test(id) : !/\/edit$/.test(id)))
+        const preferred = state.imageDefaults && state.imageDefaults[mode]
+        const wanted = preferred && state.models[preferred] ? preferred : null
         if (wanted) $('model').value = wanted
         if (mode === 'gen' && state.art === 'vector') {
           if (!state.svg.loaded) loadSvgModels()
@@ -1822,7 +1851,11 @@
       $('copyAgentCmd').onclick = () => copyAgentCommand()
       $('agentName').onkeydown = (event) => { if (event.key === 'Enter') addAgent() }
 
-      $('model').onchange = () => loadSchema()
+      $('model').onchange = () => {
+        $('sizeHint').textContent = aspectNote('W×H, or Use selection to match the frame')
+        loadSchema()
+        updateCost()
+      }
       $('quality').onchange = () => updateCost()
       $('prompt').oninput = () => updateCost()
       $('go').onclick = run
